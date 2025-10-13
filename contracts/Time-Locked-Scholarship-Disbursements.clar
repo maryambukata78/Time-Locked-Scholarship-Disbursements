@@ -9,6 +9,11 @@
 (define-constant ERR-TIME-LOCKED (err u107))
 (define-constant ERR-NOT-STUDENT (err u108))
 
+(define-constant ERR-ACHIEVEMENT-EXISTS (err u109))
+(define-constant BADGE-SPEED-DEMON u1)
+(define-constant BADGE-PERFECT-STREAK u2)
+(define-constant BADGE-EARLY-BIRD u3)
+
 (define-data-var scholarship-counter uint u0)
 
 (define-map scholarships
@@ -226,5 +231,118 @@
       }
     )
     { completed: false, verified: false, disbursed: false, time-lock-met: false, eligible: false }
+  )
+)
+
+
+(define-map student-achievements
+  { student: principal, scholarship-id: uint }
+  {
+    total-milestones: uint,
+    completed-milestones: uint,
+    perfect-completions: uint,
+    current-streak: uint,
+    best-streak: uint,
+    average-completion-time: uint,
+    badges: (list 10 uint)
+  }
+)
+
+(define-map achievement-badges
+  { student: principal, badge-id: uint }
+  {
+    earned-block: uint,
+    scholarship-id: uint,
+    badge-type: uint
+  }
+)
+
+(define-private (initialize-achievements
+  (student principal)
+  (scholarship-id uint)
+  (milestone-count uint)
+)
+  (map-set student-achievements
+    { student: student, scholarship-id: scholarship-id }
+    {
+      total-milestones: milestone-count,
+      completed-milestones: u0,
+      perfect-completions: u0,
+      current-streak: u0,
+      best-streak: u0,
+      average-completion-time: u0,
+      badges: (list)
+    }
+  )
+)
+
+(define-private (update-achievement-stats
+  (scholarship-id uint)
+  (milestone-id uint)
+  (completion-time uint)
+)
+  (let
+    (
+      (scholarship (unwrap! (map-get? scholarships scholarship-id) ERR-SCHOLARSHIP-NOT-FOUND))
+      (student (get student scholarship))
+      (stats (default-to
+        { total-milestones: u0, completed-milestones: u0, perfect-completions: u0,
+          current-streak: u0, best-streak: u0, average-completion-time: u0, badges: (list) }
+        (map-get? student-achievements { student: student, scholarship-id: scholarship-id })))
+      (new-completed (+ (get completed-milestones stats) u1))
+      (new-streak (+ (get current-streak stats) u1))
+      (new-best-streak (if (> new-streak (get best-streak stats)) new-streak (get best-streak stats)))
+      (new-avg (/ (+ (* (get average-completion-time stats) (get completed-milestones stats)) completion-time) new-completed))
+    )
+    (map-set student-achievements
+      { student: student, scholarship-id: scholarship-id }
+      (merge stats {
+        completed-milestones: new-completed,
+        current-streak: new-streak,
+        best-streak: new-best-streak,
+        average-completion-time: new-avg
+      })
+    )
+    (ok true)
+  )
+)
+
+(define-public (award-badge
+  (student principal)
+  (scholarship-id uint)
+  (badge-type uint)
+)
+  (let
+    (
+      (scholarship (unwrap! (map-get? scholarships scholarship-id) ERR-SCHOLARSHIP-NOT-FOUND))
+      (badge-id (+ (* scholarship-id u1000) badge-type))
+    )
+    (asserts! (is-eq tx-sender (get provider scholarship)) ERR-NOT-AUTHORIZED)
+    (map-set achievement-badges
+      { student: student, badge-id: badge-id }
+      {
+        earned-block: stacks-block-height,
+        scholarship-id: scholarship-id,
+        badge-type: badge-type
+      }
+    )
+    (ok badge-id)
+  )
+)
+
+(define-read-only (get-student-achievements (student principal) (scholarship-id uint))
+  (map-get? student-achievements { student: student, scholarship-id: scholarship-id })
+)
+
+(define-read-only (get-badge-info (student principal) (badge-id uint))
+  (map-get? achievement-badges { student: student, badge-id: badge-id })
+)
+
+(define-read-only (calculate-completion-rate (student principal) (scholarship-id uint))
+  (match (get-student-achievements student scholarship-id)
+    stats (if (> (get total-milestones stats) u0)
+      (ok (/ (* (get completed-milestones stats) u100) (get total-milestones stats)))
+      (ok u0))
+    (ok u0)
   )
 )
