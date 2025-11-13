@@ -14,6 +14,12 @@
 (define-constant BADGE-PERFECT-STREAK u2)
 (define-constant BADGE-EARLY-BIRD u3)
 
+(define-constant ERR-CANNOT-CANCEL (err u110))
+(define-constant ERR-ALREADY-CANCELLED (err u111))
+(define-constant ERR-GRACE-PERIOD-ACTIVE (err u112))
+
+(define-constant CANCELLATION-GRACE-PERIOD u144)
+
 (define-data-var scholarship-counter uint u0)
 
 (define-map scholarships
@@ -344,5 +350,91 @@
       (ok (/ (* (get completed-milestones stats) u100) (get total-milestones stats)))
       (ok u0))
     (ok u0)
+  )
+)
+
+
+(define-map scholarship-cancellations
+  uint
+  {
+    initiated-by: principal,
+    initiated-block: uint,
+    reason: (string-ascii 200),
+    executed: bool,
+    refunded-amount: uint
+  }
+)
+
+(define-public (initiate-cancellation
+  (scholarship-id uint)
+  (reason (string-ascii 200))
+)
+  (let
+    (
+      (scholarship (unwrap! (map-get? scholarships scholarship-id) ERR-SCHOLARSHIP-NOT-FOUND))
+      (current-block stacks-block-height)
+    )
+    (asserts! (is-eq tx-sender (get provider scholarship)) ERR-NOT-AUTHORIZED)
+    (asserts! (get active scholarship) ERR-ALREADY-CANCELLED)
+    (asserts! (is-none (map-get? scholarship-cancellations scholarship-id)) ERR-ALREADY-CANCELLED)
+    
+    (map-set scholarship-cancellations scholarship-id
+      {
+        initiated-by: tx-sender,
+        initiated-block: current-block,
+        reason: reason,
+        executed: false,
+        refunded-amount: u0
+      }
+    )
+    
+    (ok true)
+  )
+)
+
+(define-public (execute-cancellation (scholarship-id uint))
+  (let
+    (
+      (scholarship (unwrap! (map-get? scholarships scholarship-id) ERR-SCHOLARSHIP-NOT-FOUND))
+      (cancellation (unwrap! (map-get? scholarship-cancellations scholarship-id) ERR-SCHOLARSHIP-NOT-FOUND))
+      (current-block stacks-block-height)
+      (grace-period-ended (>= current-block (+ (get initiated-block cancellation) CANCELLATION-GRACE-PERIOD)))
+      (refundable (- (get total-amount scholarship) (get disbursed-amount scholarship)))
+    )
+    (asserts! grace-period-ended ERR-GRACE-PERIOD-ACTIVE)
+    (asserts! (not (get executed cancellation)) ERR-ALREADY-CANCELLED)
+    (asserts! (get active scholarship) ERR-ALREADY-CANCELLED)
+    
+    (if (> refundable u0)
+      (try! (as-contract (stx-transfer? refundable tx-sender (get provider scholarship))))
+      true
+    )
+    
+    (map-set scholarship-cancellations scholarship-id
+      (merge cancellation { executed: true, refunded-amount: refundable })
+    )
+    
+    (map-set scholarships scholarship-id
+      (merge scholarship { active: false })
+    )
+    
+    (ok refundable)
+  )
+)
+
+(define-read-only (get-cancellation-status (scholarship-id uint))
+  (map-get? scholarship-cancellations scholarship-id)
+)
+
+(define-read-only (can-execute-cancellation (scholarship-id uint))
+  (match (map-get? scholarship-cancellations scholarship-id)
+    cancellation (let
+      (
+        (current-block stacks-block-height)
+        (grace-ended (>= current-block (+ (get initiated-block cancellation) CANCELLATION-GRACE-PERIOD)))
+      )
+      { can-execute: (and grace-ended (not (get executed cancellation))) }
+    )
+    { can-execute: false }
   )
 )
